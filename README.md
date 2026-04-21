@@ -1,6 +1,9 @@
 <img src="https://r2.browser-use.com/github/ajsdlasnnalsgasld.png" alt="Browser Harness" width="100%" />
 
-# Browser Harness ♞
+# Windows Browser Use
+
+> **Based on [browser-harness](https://github.com/browser-use/browser-harness) by [browser-use](https://github.com/browser-use).**
+> This fork adds full Windows support plus enterprise features: token estimation, staged releases, process controls, audit logging, and crash-safe checkpoints.
 
 The simplest, thinnest, **self-healing** harness that gives LLM **complete freedom** to complete any browser task. Built directly on CDP.
 
