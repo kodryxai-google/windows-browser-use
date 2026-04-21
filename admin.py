@@ -1,9 +1,12 @@
 import json
 import os
 import socket
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
+
+_WINDOWS = os.name == "nt"
 
 
 def _load_env():
@@ -22,29 +25,47 @@ _load_env()
 
 NAME = os.environ.get("BU_NAME", "default")
 BU_API = "https://api.browser-use.com/api/v3"
+_TMP = tempfile.gettempdir()
 
 
 def _paths(name):
     n = name or NAME
-    return f"/tmp/bu-{n}.sock", f"/tmp/bu-{n}.pid"
+    sock = os.path.join(_TMP, f"bu-{n}.sock")
+    pid = os.path.join(_TMP, f"bu-{n}.pid")
+    port = os.path.join(_TMP, f"bu-{n}.port")
+    return sock, pid, port
 
 
 def _log_tail(name):
-    p = f"/tmp/bu-{name or NAME}.log"
+    p = os.path.join(_TMP, f"bu-{name or NAME}.log")
     try:
         return Path(p).read_text().strip().splitlines()[-1]
     except (FileNotFoundError, IndexError):
         return None
 
 
-def daemon_alive(name=None):
-    try:
+def _connect(sock_path, port_path, timeout=1):
+    """Return a connected socket or raise OSError."""
+    if _WINDOWS:
+        port_str = open(port_path).read().strip()
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect(("127.0.0.1", int(port_str)))
+        return s
+    else:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(1)
-        s.connect(_paths(name)[0])
+        s.settimeout(timeout)
+        s.connect(sock_path)
+        return s
+
+
+def daemon_alive(name=None):
+    sock, _, port = _paths(name)
+    try:
+        s = _connect(sock, port)
         s.close()
         return True
-    except (FileNotFoundError, ConnectionRefusedError, socket.timeout):
+    except (FileNotFoundError, OSError, ConnectionRefusedError, socket.timeout, ValueError):
         return False
 
 
@@ -70,8 +91,9 @@ def ensure_daemon(wait=60.0, name=None, env=None):
         if p.poll() is not None:
             break
         time.sleep(0.2)
+    n = name or NAME
     msg = _log_tail(name)
-    raise RuntimeError(msg or f"daemon {name or NAME} didn't come up -- check /tmp/bu-{name or NAME}.log")
+    raise RuntimeError(msg or f"daemon {n} didn't come up -- check {os.path.join(_TMP, f'bu-{n}.log')}")
 
 
 def stop_remote_daemon(name="remote"):
@@ -96,15 +118,13 @@ def restart_daemon(name=None):
     ensure_daemon(). The function itself only stops."""
     import signal
 
-    sock, pid_path = _paths(name)
+    sock, pid_path, port_path = _paths(name)
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(5)
-        s.connect(sock)
+        s = _connect(sock, port_path, timeout=5)
         s.sendall(b'{"meta":"shutdown"}\n')
         s.recv(1024)
         s.close()
-    except Exception:
+    except (OSError, Exception):
         pass
     try:
         pid = int(open(pid_path).read())
@@ -115,14 +135,20 @@ def restart_daemon(name=None):
             try:
                 os.kill(pid, 0)
                 time.sleep(0.2)
-            except ProcessLookupError:
+            except (ProcessLookupError, OSError):
                 break
         else:
             try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
+                if _WINDOWS:
+                    import ctypes
+                    ctypes.windll.kernel32.TerminateProcess(
+                        ctypes.windll.kernel32.OpenProcess(1, False, pid), 1
+                    )
+                else:
+                    os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, OSError):
                 pass
-    for f in (sock, pid_path):
+    for f in (sock, pid_path, port_path):
         try:
             os.unlink(f)
         except FileNotFoundError:
